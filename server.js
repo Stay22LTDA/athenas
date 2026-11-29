@@ -96,6 +96,8 @@ const MSGS = {
 function aviso(req) { return MSGS[req.query.msg] || ''; }
 
 function pagina(req, res, titulo, corpo, status = 200) {
+  // Sem cache: ao voltar pela seta do navegador, a página é recarregada com os dados atuais.
+  res.set('Cache-Control', 'no-store');
   res.status(status).type('html').send(layout({ titulo, usuario: req.usuario, corpo, aviso: aviso(req) }));
 }
 function erro(req, res, status, texto) {
@@ -1032,7 +1034,7 @@ app.get('/itens/:id', exigirLogin, (req, res) => {
       <label>Data da instalação<input name="instalacao_data" type="date" value="${esc(it.instalacao_data || '')}"></label>
       <label class="check"><input type="checkbox" name="nf_ok" ${it.nf_ok ? 'checked' : ''}> NF em nome do proprietário conferida</label>
       <label class="largo">Observação interna (o proprietário não vê)<textarea name="obs_interna" rows="2">${esc(it.obs_interna || '')}</textarea></label>
-      <button>Salvar item</button>
+      <div class="acoes-form"><button>Salvar item</button><a class="botao claro" href="/u/${u.id}#itens">← Voltar aos itens</a></div>
     </form>
     <details class="perigo"><summary>Excluir item</summary>
       <form method="post" action="/itens/${it.id}/excluir" class="inline"><label class="check"><input type="checkbox" name="confirmo" required> Confirmo a exclusão de "${esc(it.nome)}"</label><button class="vermelho pequeno">Excluir</button></form>
@@ -1053,7 +1055,7 @@ app.get('/itens/:id', exigirLogin, (req, res) => {
   </section>`;
 
   const corpoItem = `
-  <p class="trilha"><a href="/u/${u.id}">← Unidade ${esc(u.numero)}</a>${admin ? ` · <a href="/itens/${it.id}?visao=proprietario">Ver como o proprietário</a>` : ''}</p>
+  <p class="trilha"><a class="botao claro pequeno voltar" href="/u/${u.id}#itens">← Voltar aos itens da unidade ${esc(u.numero)}</a>${admin ? ` · <a href="/itens/${it.id}?visao=proprietario">Ver como o proprietário</a>` : ''}</p>
   <section class="cabecalho"><div><p class="sobre">${esc(it.categoria)}</p><h1>${esc(it.nome)}</h1></div></section>
   <div class="duas-colunas">
     <div>${compra}${edicao}${posCompra}</div>
