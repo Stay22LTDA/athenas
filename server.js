@@ -165,6 +165,13 @@ function totalSuspenso(u) { return diasUnidos(suspensoes(u)); }
 function entregaPrevista(u) { return u.data_assinatura ? U.addDias(u.data_assinatura, u.prazo_dias + totalSuspenso(u)) : null; }
 function prazoAprovacao(it) { return it.link_enviado_em ? U.addDiasUteis(U.diaDe(it.link_enviado_em), 3) : null; }
 
+// Diferença do valor pago em relação ao estimado no material: "+12%" / "−8%".
+function difEstimado(i) {
+  if (!i.valor_estimado || !i.valor_pago) return '';
+  const p = Math.round(((i.valor_pago - i.valor_estimado) / i.valor_estimado) * 100);
+  const cls = p > 30 ? 'dif alta' : p > 0 ? 'dif acima' : 'dif abaixo';
+  return `<span class="${cls}">${p > 0 ? '+' : p < 0 ? '−' : ''}${Math.abs(p)}%</span>`;
+}
 function resumo(u) {
   const hoje = U.hoje();
   const itens = db.prepare('SELECT * FROM itens WHERE unidade_id = ? ORDER BY ordem, id').all(u.id);
@@ -175,6 +182,8 @@ function resumo(u) {
     itens, parcelas,
     total: ativos.length,
     orcado: soma(ativos, 'valor_orcado'),
+    estimado: soma(ativos, 'valor_estimado'),
+    acimaEstimado: ativos.filter(i => i.valor_estimado && i.valor_pago && i.valor_pago > i.valor_estimado * 1.3),
     pago: soma(itens, 'valor_pago'),
     comprados: ativos.filter(i => ['Comprado', 'Entregue', 'Concluído'].includes(i.status)).length,
     concluidos: ativos.filter(i => i.status === 'Concluído').length,
@@ -563,7 +572,7 @@ app.get('/u/:id', exigirLogin, (req, res) => {
 
   const kpis = `
   <section class="kpis">
-    <div><span>Verba estimada</span><strong>${moeda(u.verba_estimada)}</strong></div>
+    <div><span>Verba estimada</span><strong>${moeda(u.verba_estimada)}</strong>${r.estimado ? `<span class="mini">itens estimados somam ${moeda(r.estimado)}</span>` : ''}</div>
     <div><span>Já comprado</span><strong>${moeda(r.pago)}</strong></div>
     <div><span>Saldo da verba</span><strong>${moeda(r.saldo)}</strong></div>
     <div><span>Itens comprados</span><strong>${r.comprados}/${r.total}</strong><div class="barra"><span style="width:${r.progresso}%"></span></div></div>
@@ -578,6 +587,7 @@ app.get('/u/:id', exigirLogin, (req, res) => {
   r.atrasadas.forEach(i => alertas.push(`<a href="/itens/${i.id}">${esc(i.nome)}</a>: entrega prevista para ${data(i.previsao_entrega)} ainda não chegou`));
   r.parcelasVencidas.forEach(p => alertas.push(`Parcela "${esc(p.descricao)}" do Pacote Stay22 venceu em ${data(p.vencimento)}`));
   if (r.pago > r.teto) alertas.push('Compras passaram de 30% acima da verba estimada (cl. 5.2): precisa de aprovação por escrito.');
+  if (admin) r.acimaEstimado.forEach(i => alertas.push(`<a href="/itens/${i.id}">${esc(i.nome)}</a>: pago ${moeda(i.valor_pago)}, mais de 30% acima do estimado (${moeda(i.valor_estimado)})`));
 
   const aguardando = r.aguardando.length ? `
   <section class="cartao destaque">
@@ -603,8 +613,8 @@ app.get('/u/:id', exigirLogin, (req, res) => {
       <a class="item ${i.status === 'Cancelado' ? 'cancelado' : ''}" href="/itens/${i.id}">
         <span class="nome">${esc(i.nome)}${i.qtd && i.qtd !== '1' ? ` <em>× ${esc(i.qtd)}</em>` : ''}${i.voltagem ? ` <em>· ${esc(i.voltagem)}</em>` : ''}</span>
         <span class="st">${pill(i.status)}</span>
-        <span class="val"><small>Orçado</small>${moeda(i.valor_orcado)}</span>
-        <span class="val"><small>Pago</small>${moeda(i.valor_pago)}</span>
+        <span class="val"><small>Estimado</small>${moeda(i.valor_estimado)}</span>
+        <span class="val"><small>Pago</small>${moeda(i.valor_pago)} ${difEstimado(i)}</span>
         <span class="ent"><small>Entrega</small>${i.entregue_em ? 'Entregue ' + data(i.entregue_em) : i.previsao_entrega ? 'Prevista ' + data(i.previsao_entrega) : '—'}</span>
         <span class="ins"><small>Instalação</small>${pill(i.instalacao)}</span>
       </a>`).join('')}</div>`).join('');
@@ -690,6 +700,16 @@ app.get('/u/:id', exigirLogin, (req, res) => {
       <button class="whatsapp">Enviar os marcados pelo WhatsApp</button>
     </form>` : '<p class="mini">Quando houver itens com link e valor cadastrados, eles aparecem aqui para enviar juntos.</p>'}
   </section>
+  <section class="cartao" id="estimados">
+    <h2>Valores estimados no material <span class="mini">soma ${moeda(r.estimado)} · verba do contrato ${moeda(u.verba_estimada)}</span></h2>
+    <p class="mini">Valor de cada item na proposta/material enviado ao proprietário. É a base para comparar com o que foi pago (cl. 5.2).</p>
+    <form method="post" action="/u/${u.id}/estimados">
+      <div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Item</th><th>Estimado (R$)</th><th>Pago</th></tr></thead><tbody>
+      ${r.itens.filter(i => i.status !== 'Cancelado').map(i => `<tr><td>${esc(i.nome)} <span class="mini">${esc(i.categoria)}</span></td><td><input name="est_${i.id}" class="curto" inputmode="decimal" value="${i.valor_estimado ? esc(String(i.valor_estimado).replace('.', ',')) : ''}" aria-label="Estimado ${esc(i.nome)}"></td><td class="num">${moeda(i.valor_pago)} ${difEstimado(i)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <button>Salvar valores estimados</button>
+    </form>
+  </section>
   <section class="cartao" id="novo-item">
     <h2>Adicionar item</h2>
     <form method="post" action="/u/${u.id}/itens" class="form grade3">
@@ -725,14 +745,14 @@ app.get('/u/:id', exigirLogin, (req, res) => {
   </section>
   ${kpis}
   <nav class="atalhos">
-    <a href="#itens">Itens</a>${admin ? '<a href="#lote">Enviar vários</a>' : ''}<a href="#pacote">Pacote Stay22</a><a href="#cronograma">Cronograma</a>${admin ? '<a href="#prazo">Prazo de entrega</a>' : ''}<a href="#documentos">Notas e comprovantes</a>${admin ? '<a href="#novo-item">Adicionar item</a><a href="#config">Dados da unidade</a>' : ''}<a href="#historico">Histórico</a>
+    <a href="#itens">Itens</a>${admin ? '<a href="#lote">Enviar vários</a>' : ''}<a href="#pacote">Pacote Stay22</a><a href="#cronograma">Cronograma</a>${admin ? '<a href="#prazo">Prazo de entrega</a>' : ''}<a href="#documentos">Notas e comprovantes</a>${admin ? '<a href="#estimados">Valores estimados</a><a href="#novo-item">Adicionar item</a><a href="#config">Dados da unidade</a>' : ''}<a href="#historico">Histórico</a>
   </nav>
   ${alertas.length ? `<section class="cartao alerta"><h2>Atenção</h2><ul class="lista-alertas">${alertas.map(a => `<li>${a}</li>`).join('')}</ul></section>` : ''}
   ${aguardando}
   <section class="cartao" id="itens">
     <h2>Itens da montagem</h2>
     ${chips}
-    ${listaItens ? `<div class="item cab"><span>Item</span><span>Status da compra</span><span>Orçado</span><span>Pago</span><span>Entrega</span><span>Montagem / instalação</span></div>` + listaItens : '<p class="mini">Nenhum item com esse status.</p>'}
+    ${listaItens ? `<div class="item cab"><span>Item</span><span>Status da compra</span><span>Estimado</span><span>Pago</span><span>Entrega</span><span>Montagem / instalação</span></div>` + listaItens : '<p class="mini">Nenhum item com esse status.</p>'}
   </section>
   ${parcelas}
   ${cronograma}
@@ -741,6 +761,23 @@ app.get('/u/:id', exigirLogin, (req, res) => {
   ${adminExtra}
   ${historico}`;
   pagina(req, res, `Unidade ${u.numero}`, verPrevia ? previa(corpoUnidade, `/u/${u.id}`) : corpoUnidade);
+});
+
+app.post('/u/:id/estimados', exigirLogin, exigirAdmin, (req, res) => {
+  const u = unidadeComAcesso(req, req.params.id);
+  if (!u) return erro(req, res, 404, 'Unidade não encontrada.');
+  const itens = db.prepare('SELECT * FROM itens WHERE unidade_id = ?').all(u.id);
+  const mudou = [];
+  for (const it of itens) {
+    const k = 'est_' + it.id;
+    if (!(k in req.body)) continue;
+    const v = U.lerMoeda(req.body[k]);
+    if ((v || null) === (it.valor_estimado || null)) continue;
+    salvarItem(it, { valor_estimado: v });
+    mudou.push(`${it.nome}: ${moeda(it.valor_estimado) || '—'} → ${moeda(v) || '—'}`);
+  }
+  if (mudou.length) registrar(u.id, null, req.usuario.id, 'Valores estimados atualizados', mudou.join('; ').slice(0, 1500));
+  res.redirect('/u/' + u.id + '?msg=salvo#estimados');
 });
 
 app.post('/u/:id/excluir', exigirLogin, exigirAdmin, (req, res) => {
@@ -861,14 +898,14 @@ app.post('/parcelas/:id', exigirLogin, exigirAdmin, (req, res) => {
 // ---------- Item ----------
 const VOLTAGENS = ['110V', '220V', 'Bivolt'];
 const CAMPOS_ITEM = {
-  categoria: 'Categoria', nome: 'Item', qtd: 'Quantidade', voltagem: 'Voltagem', status: 'Status', valor_orcado: 'Valor orçado', valor_pago: 'Valor pago',
+  categoria: 'Categoria', nome: 'Item', qtd: 'Quantidade', voltagem: 'Voltagem', status: 'Status', valor_estimado: 'Valor estimado', valor_orcado: 'Valor orçado', valor_pago: 'Valor pago',
   loja: 'Loja', link: 'Link', oferta_ate: 'Oferta até', cupom: 'Cupom', dica_compra: 'Dica de compra', forma_pagamento: 'Forma de pagamento', parcelas_cartao: 'Parcelas no cartão',
   numero_pedido: 'Nº do pedido', link_enviado_em: 'Link enviado em', comprado_em: 'Comprado em', previsao_entrega: 'Previsão de entrega',
   entregue_em: 'Entregue em', instalacao: 'Instalação', instalador: 'Quem instala', instalacao_data: 'Data da instalação',
   nf_ok: 'NF em nome do proprietário', obs_interna: 'Observação interna',
 };
 const fmtCampo = (k, v) => v === null || v === undefined || v === '' ? '—'
-  : ['valor_orcado', 'valor_pago'].includes(k) ? moeda(v)
+  : ['valor_estimado', 'valor_orcado', 'valor_pago'].includes(k) ? moeda(v)
   : ['oferta_ate', 'link_enviado_em', 'comprado_em', 'previsao_entrega', 'entregue_em', 'instalacao_data'].includes(k) ? data(v)
   : k === 'nf_ok' ? (v ? 'sim' : 'não') : String(v);
 
@@ -937,11 +974,12 @@ app.get('/itens/:id', exigirLogin, (req, res) => {
     <dt>Quantidade</dt><dd>${esc(it.qtd || '—')}</dd>
     ${it.voltagem ? `<dt>Voltagem</dt><dd><strong>${esc(it.voltagem)}</strong></dd>` : ''}
     <dt>Loja</dt><dd>${esc(it.loja || '—')}</dd>
+    ${it.valor_estimado ? `<dt>Estimado no material</dt><dd>${moeda(it.valor_estimado)}</dd>` : ''}
     <dt>Valor orçado</dt><dd>${moeda(it.valor_orcado)}</dd>
     ${it.oferta_ate ? (it.oferta_ate < U.hoje() ? `<dt>Oferta</dt><dd>venceu em ${data(it.oferta_ate)}: confira o preço antes de comprar</dd>` : `<dt>Oferta válida até</dt><dd class="oferta">${data(it.oferta_ate)}</dd>`) : ''}
     ${it.cupom ? `<dt>Cupom</dt><dd><code>${esc(it.cupom)}</code></dd>` : ''}
     ${it.link_enviado_em ? `<dt>Enviado em</dt><dd>${data(it.link_enviado_em)}${it.status === 'Link enviado' ? ` · aprovar até ${data(pa)}` : ''}</dd>` : ''}
-    ${it.valor_pago ? `<dt>Valor pago</dt><dd>${moeda(it.valor_pago)}${it.forma_pagamento ? ' · ' + esc(it.forma_pagamento) : ''}${it.parcelas_cartao ? ` em ${it.parcelas_cartao}x` : ''}</dd>` : ''}
+    ${it.valor_pago ? `<dt>Valor pago</dt><dd>${moeda(it.valor_pago)} ${difEstimado(it)}${it.forma_pagamento ? ' · ' + esc(it.forma_pagamento) : ''}${it.parcelas_cartao ? ` em ${it.parcelas_cartao}x` : ''}</dd>` : ''}
     ${it.numero_pedido ? `<dt>Nº do pedido</dt><dd>${esc(it.numero_pedido)}</dd>` : ''}
     ${it.comprado_em ? `<dt>Comprado em</dt><dd>${data(it.comprado_em)}</dd>` : ''}
     <dt>Entrega</dt><dd>${it.entregue_em ? 'Entregue em ' + data(it.entregue_em) : it.previsao_entrega ? 'Prevista para ' + data(it.previsao_entrega) : '—'}</dd>
@@ -1016,6 +1054,7 @@ app.get('/itens/:id', exigirLogin, (req, res) => {
       <label>Voltagem<select name="voltagem"><option value="">— (não se aplica)</option>${options(VOLTAGENS, it.voltagem)}</select></label>
       <label>Status<select name="status">${options(STATUS_ITEM, it.status)}</select></label>
       <label>Loja<input name="loja" value="${esc(it.loja || '')}"></label>
+      <label>Estimado no material (R$)<input name="valor_estimado" value="${it.valor_estimado ? esc(String(it.valor_estimado).replace('.', ',')) : ''}"></label>
       <label>Valor orçado (R$)<input name="valor_orcado" value="${it.valor_orcado ? esc(String(it.valor_orcado).replace('.', ',')) : ''}"></label>
       <label class="largo">Link de compra (pode colar o link inteiro: o painel limpa)<input name="link" value="${esc(it.link || '')}" placeholder="https://"></label>
       <label>Oferta válida até<input name="oferta_ate" type="date" value="${esc(it.oferta_ate || '')}"></label>
@@ -1074,7 +1113,7 @@ app.post('/itens/:id', exigirLogin, exigirAdmin, (req, res) => {
     categoria: (b.categoria || it.categoria).trim(), nome: (b.nome || it.nome).trim(), qtd: b.qtd || null,
     voltagem: VOLTAGENS.includes(b.voltagem) ? b.voltagem : null,
     status: STATUS_ITEM.includes(b.status) ? b.status : it.status,
-    loja: b.loja || null, valor_orcado: U.lerMoeda(b.valor_orcado), link: U.limparLink(b.link), oferta_ate: U.lerData(b.oferta_ate), cupom: (b.cupom || '').trim() || null, dica_compra: (b.dica_compra || '').trim() || null,
+    loja: b.loja || null, valor_estimado: U.lerMoeda(b.valor_estimado), valor_orcado: U.lerMoeda(b.valor_orcado), link: U.limparLink(b.link), oferta_ate: U.lerData(b.oferta_ate), cupom: (b.cupom || '').trim() || null, dica_compra: (b.dica_compra || '').trim() || null,
     link_enviado_em: enviadoDia ? (U.diaDe(it.link_enviado_em) === enviadoDia ? it.link_enviado_em : enviadoDia + 'T15:00:00.000Z') : null,
     comprado_em: U.lerData(b.comprado_em), valor_pago: U.lerMoeda(b.valor_pago),
     forma_pagamento: FORMAS_PAGAMENTO.includes(b.forma_pagamento) ? b.forma_pagamento : null,
@@ -1187,9 +1226,9 @@ app.get('/u/:id/exportar.csv', exigirLogin, exigirAdmin, (req, res) => {
   const u = unidadeComAcesso(req, req.params.id);
   if (!u) return erro(req, res, 404, 'Unidade não encontrada.');
   const itens = db.prepare('SELECT * FROM itens WHERE unidade_id = ? ORDER BY ordem, id').all(u.id);
-  const cols = ['categoria', 'nome', 'qtd', 'voltagem', 'status', 'valor_orcado', 'valor_pago', 'loja', 'link', 'oferta_ate', 'cupom', 'forma_pagamento', 'parcelas_cartao', 'numero_pedido', 'link_enviado_em', 'comprado_em', 'previsao_entrega', 'entregue_em', 'instalacao', 'instalador', 'instalacao_data', 'nf_ok', 'obs_interna'];
+  const cols = ['categoria', 'nome', 'qtd', 'voltagem', 'status', 'valor_estimado', 'valor_orcado', 'valor_pago', 'loja', 'link', 'oferta_ate', 'cupom', 'forma_pagamento', 'parcelas_cartao', 'numero_pedido', 'link_enviado_em', 'comprado_em', 'previsao_entrega', 'entregue_em', 'instalacao', 'instalador', 'instalacao_data', 'nf_ok', 'obs_interna'];
   const cel = v => { const s = v === null || v === undefined ? '' : String(v); return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const fmt = (k, v) => ['valor_orcado', 'valor_pago'].includes(k) && v !== null ? String(v).replace('.', ',') : k.endsWith('_em') || k.endsWith('_ate') || k.endsWith('_data') || k === 'previsao_entrega' ? data(v) : k === 'nf_ok' ? (v ? 'sim' : 'não') : v;
+  const fmt = (k, v) => ['valor_estimado', 'valor_orcado', 'valor_pago'].includes(k) && v !== null ? String(v).replace('.', ',') : k.endsWith('_em') || k.endsWith('_ate') || k.endsWith('_data') || k === 'previsao_entrega' ? data(v) : k === 'nf_ok' ? (v ? 'sim' : 'não') : v;
   const csv = '﻿' + [cols.map(k => CAMPOS_ITEM[k] || k).join(';'), ...itens.map(i => cols.map(k => cel(fmt(k, i[k]))).join(';'))].join('\r\n');
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="unidade-${u.numero}-itens.csv"`);
