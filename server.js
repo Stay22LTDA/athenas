@@ -91,7 +91,8 @@ const MSGS = {
   salvo: 'Alterações salvas.', comprado: 'Compra registrada. Obrigado!', revisar: 'Pedido de revisão enviado à Stay22.',
   anexo: 'Arquivo anexado.', senha: 'Senha alterada.', criada: 'Unidade criada.', item: 'Item adicionado.',
   excluido: 'Excluído.', trocar: 'Bem-vindo! Por segurança, crie uma senha sua antes de continuar.',
-  enviado: 'Link marcado como enviado.',
+  enviado: 'Link marcado como enviado.', reembolso: 'Demonstrativo de reembolso criado.', informado: 'Pagamento informado. Obrigado!',
+  confirmado: 'Pagamento confirmado.',
 };
 function aviso(req) { return MSGS[req.query.msg] || ''; }
 
@@ -165,6 +166,39 @@ function totalSuspenso(u) { return diasUnidos(suspensoes(u)); }
 function entregaPrevista(u) { return u.data_assinatura ? U.addDias(u.data_assinatura, u.prazo_dias + totalSuspenso(u)) : null; }
 function prazoAprovacao(it) { return it.link_enviado_em ? U.addDiasUteis(U.diaDe(it.link_enviado_em), 3) : null; }
 
+// ---------- Reembolsos ----------
+const PIX_CHAVE = process.env.PIX_CHAVE || '62.746.553/0001-45';
+const PIX_TIPO = process.env.PIX_TIPO || 'CNPJ';
+const PIX_FAVORECIDO = process.env.PIX_FAVORECIDO || 'STAY 22 LTDA';
+const ITENS_COMPRADOS = ['Comprado', 'Entregue', 'Concluído'];
+function codigoReembolso(u, rb) { return `${u.numero}-${String(rb.numero).padStart(2, '0')}`; }
+function statusReembolso(rb) {
+  if (rb.status === 'Aguardando pagamento' && rb.vencimento && rb.vencimento < U.hoje()) return 'Vencido';
+  return rb.status;
+}
+function pillReembolso(rb) {
+  const st = statusReembolso(rb);
+  const cls = { 'Pago': 'verde', 'Pagamento informado': 'azul', 'Vencido': 'vermelho', 'Cancelado': 'riscado', 'Aguardando pagamento': 'laranja' }[st] || 'cinza';
+  return `<span class="pill ${cls}">${esc(st)}</span>`;
+}
+function mensagemReembolso(req, u, rb, itens, prop) {
+  const l = [`Olá, ${primeiroNome(prop && prop.nome)}! Tudo bem?`, '',
+    `Segue a prestação de contas das compras da montagem da unidade ${u.numero} (demonstrativo nº ${codigoReembolso(u, rb)}):`, ''];
+  itens.forEach(i => l.push(`• ${i.nome}: ${moeda(i.valor_pago)}`));
+  l.push('', `Total a reembolsar: *${moeda(rb.total)}*`);
+  if (rb.vencimento) l.push(`Vencimento: ${data(rb.vencimento)}`);
+  l.push('', `PIX (${PIX_TIPO}): ${PIX_CHAVE}`, `Favorecido: ${PIX_FAVORECIDO}`, '',
+    'No painel estão as notas fiscais e os comprovantes de cada compra. Depois do PIX, anexe o comprovante por lá:',
+    `${baseUrl(req)}/reembolsos/${rb.id}`, '', 'Qualquer dúvida, estou à disposição.', 'Stay22');
+  return l.join('\n');
+}
+function reembolsoComAcesso(req, id) {
+  const rb = db.prepare('SELECT * FROM reembolsos WHERE id = ?').get(Number(id));
+  if (!rb) return null;
+  const u = unidadeComAcesso(req, rb.unidade_id);
+  return u ? { rb, u } : null;
+}
+
 // Diferença do valor pago em relação ao estimado no material: "+12%" / "−8%".
 function difEstimado(i) {
   if (!i.valor_estimado || !i.valor_pago) return '';
@@ -183,6 +217,8 @@ function resumo(u) {
     total: ativos.length,
     orcado: soma(ativos, 'valor_orcado'),
     estimado: soma(ativos, 'valor_estimado'),
+    reembolsos: db.prepare('SELECT * FROM reembolsos WHERE unidade_id = ? ORDER BY id DESC').all(u.id),
+    semReembolso: ativos.filter(i => ITENS_COMPRADOS.includes(i.status) && i.valor_pago > 0 && !i.reembolso_id),
     acimaEstimado: ativos.filter(i => i.valor_estimado && i.valor_pago && i.valor_pago > i.valor_estimado * 1.3),
     pago: soma(itens, 'valor_pago'),
     comprados: ativos.filter(i => ['Comprado', 'Entregue', 'Concluído'].includes(i.status)).length,
@@ -587,6 +623,8 @@ app.get('/u/:id', exigirLogin, (req, res) => {
   r.atrasadas.forEach(i => alertas.push(`<a href="/itens/${i.id}">${esc(i.nome)}</a>: entrega prevista para ${data(i.previsao_entrega)} ainda não chegou`));
   r.parcelasVencidas.forEach(p => alertas.push(`Parcela "${esc(p.descricao)}" do Pacote Stay22 venceu em ${data(p.vencimento)}`));
   if (r.pago > r.teto) alertas.push('Compras passaram de 30% acima da verba estimada (cl. 5.2): precisa de aprovação por escrito.');
+  r.reembolsos.filter(rb => statusReembolso(rb) === 'Vencido').forEach(rb => alertas.push(`<a href="/reembolsos/${rb.id}">Reembolso nº ${esc(codigoReembolso(u, rb))}</a> de ${moeda(rb.total)} venceu em ${data(rb.vencimento)}`));
+  if (admin) r.reembolsos.filter(rb => rb.status === 'Pagamento informado').forEach(rb => alertas.push(`<a href="/reembolsos/${rb.id}">Reembolso nº ${esc(codigoReembolso(u, rb))}</a>: proprietário informou o pagamento, confira e confirme`));
   if (admin) r.acimaEstimado.forEach(i => alertas.push(`<a href="/itens/${i.id}">${esc(i.nome)}</a>: pago ${moeda(i.valor_pago)}, mais de 30% acima do estimado (${moeda(i.valor_estimado)})`));
 
   const aguardando = r.aguardando.length ? `
@@ -618,6 +656,22 @@ app.get('/u/:id', exigirLogin, (req, res) => {
         <span class="ent"><small>Entrega</small>${i.entregue_em ? 'Entregue ' + data(i.entregue_em) : i.previsao_entrega ? 'Prevista ' + data(i.previsao_entrega) : '—'}</span>
         <span class="ins"><small>Instalação</small>${pill(i.instalacao)}</span>
       </a>`).join('')}</div>`).join('');
+
+  const abertos = r.reembolsos.filter(rb => ['Aguardando pagamento', 'Pagamento informado'].includes(rb.status));
+  const reembolsosHtml = (r.reembolsos.length || (admin && r.semReembolso.length)) ? `
+  <section class="cartao" id="reembolsos">
+    <h2>Reembolso das compras ${abertos.length ? `<span class="mini">${moeda(abertos.reduce((a, x) => a + x.total, 0))} em aberto</span>` : ''}</h2>
+    ${r.reembolsos.length ? `<div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Nº</th><th>Criado em</th><th>Itens</th><th>Total</th><th>Vencimento</th><th>Situação</th><th></th></tr></thead><tbody>
+    ${r.reembolsos.map(rb => `<tr><td>${esc(codigoReembolso(u, rb))}</td><td>${data(rb.criado_em)}</td><td class="num">${db.prepare('SELECT COUNT(*) n FROM itens WHERE reembolso_id = ?').get(rb.id).n}</td><td class="num">${moeda(rb.total)}</td><td>${data(rb.vencimento)}</td><td>${pillReembolso(rb)}</td><td><a href="/reembolsos/${rb.id}">Abrir</a></td></tr>`).join('')}
+    </tbody></table></div>` : ''}
+    ${admin && r.semReembolso.length ? `
+    <h3>Compras ainda não cobradas</h3>
+    <form method="post" action="/u/${u.id}/reembolsos" class="lote">
+      ${r.semReembolso.map(i => `<label class="check"><input type="checkbox" name="itens" value="${i.id}" checked> ${esc(i.nome)} · ${moeda(i.valor_pago)}${i.comprado_em ? ` <span class="mini">comprado em ${data(i.comprado_em)}</span>` : ''}</label>`).join('')}
+      <p class="mini">Total marcado: ${moeda(r.semReembolso.reduce((a, i) => a + i.valor_pago, 0))} · vencimento em 3 dias úteis · PIX ${esc(PIX_TIPO)} ${esc(PIX_CHAVE)}</p>
+      <button>Gerar demonstrativo de reembolso</button>
+    </form>` : ''}
+  </section>` : '';
 
   const parcelas = `
   <section class="cartao" id="pacote">
@@ -745,7 +799,7 @@ app.get('/u/:id', exigirLogin, (req, res) => {
   </section>
   ${kpis}
   <nav class="atalhos">
-    <a href="#itens">Itens</a>${admin ? '<a href="#lote">Enviar vários</a>' : ''}<a href="#pacote">Pacote Stay22</a><a href="#cronograma">Cronograma</a>${admin ? '<a href="#prazo">Prazo de entrega</a>' : ''}<a href="#documentos">Notas e comprovantes</a>${admin ? '<a href="#estimados">Valores estimados</a><a href="#novo-item">Adicionar item</a><a href="#config">Dados da unidade</a>' : ''}<a href="#historico">Histórico</a>
+    <a href="#itens">Itens</a>${admin ? '<a href="#lote">Enviar vários</a>' : ''}${r.reembolsos.length || (admin && r.semReembolso.length) ? '<a href="#reembolsos">Reembolsos</a>' : ''}<a href="#pacote">Pacote Stay22</a><a href="#cronograma">Cronograma</a>${admin ? '<a href="#prazo">Prazo de entrega</a>' : ''}<a href="#documentos">Notas e comprovantes</a>${admin ? '<a href="#estimados">Valores estimados</a><a href="#novo-item">Adicionar item</a><a href="#config">Dados da unidade</a>' : ''}<a href="#historico">Histórico</a>
   </nav>
   ${alertas.length ? `<section class="cartao alerta"><h2>Atenção</h2><ul class="lista-alertas">${alertas.map(a => `<li>${a}</li>`).join('')}</ul></section>` : ''}
   ${aguardando}
@@ -754,6 +808,7 @@ app.get('/u/:id', exigirLogin, (req, res) => {
     ${chips}
     ${listaItens ? `<div class="item cab"><span>Item</span><span>Status da compra</span><span>Estimado</span><span>Pago</span><span>Entrega</span><span>Montagem / instalação</span></div>` + listaItens : '<p class="mini">Nenhum item com esse status.</p>'}
   </section>
+  ${reembolsosHtml}
   ${parcelas}
   ${cronograma}
   ${prazo}
@@ -1240,6 +1295,165 @@ app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) return erro(req, res, 400, 'Arquivo inválido: envie um PDF ou uma imagem de até 15 MB.');
   erro(req, res, 500, 'Algo deu errado. Tente de novo.');
 });
+app.post('/u/:id/reembolsos', exigirLogin, exigirAdmin, (req, res) => {
+  const u = unidadeComAcesso(req, req.params.id);
+  if (!u) return erro(req, res, 404, 'Unidade não encontrada.');
+  const ids = [].concat(req.body.itens || []).map(Number).filter(Boolean);
+  const itens = ids.map(id => db.prepare('SELECT * FROM itens WHERE id = ? AND unidade_id = ?').get(id, u.id))
+    .filter(i => i && ITENS_COMPRADOS.includes(i.status) && i.valor_pago > 0 && !i.reembolso_id);
+  if (!itens.length) return res.redirect('/u/' + u.id + '#reembolsos');
+  const total = Math.round(itens.reduce((a, i) => a + i.valor_pago, 0) * 100) / 100;
+  const numero = (db.prepare('SELECT MAX(numero) m FROM reembolsos WHERE unidade_id = ?').get(u.id).m || 0) + 1;
+  const rid = Number(db.prepare('INSERT INTO reembolsos (unidade_id, numero, total, vencimento, criado_por, criado_em) VALUES (?,?,?,?,?,?)')
+    .run(u.id, numero, total, U.addDiasUteis(U.hoje(), 3), req.usuario.id, U.agora()).lastInsertRowid);
+  itens.forEach(i => db.prepare('UPDATE itens SET reembolso_id = ? WHERE id = ?').run(rid, i.id));
+  registrar(u.id, null, req.usuario.id, `Reembolso nº ${u.numero}-${String(numero).padStart(2, '0')} criado`, `${itens.map(i => i.nome).join(', ')} · ${moeda(total)}`);
+  res.redirect('/reembolsos/' + rid + '?msg=reembolso');
+});
+
+app.get('/reembolsos/:id', exigirLogin, (req, res) => {
+  const x = reembolsoComAcesso(req, req.params.id);
+  if (!x) return erro(req, res, 404, 'Reembolso não encontrado.');
+  const { rb, u } = x;
+  const verPrevia = ehPrevia(req);
+  const admin = ehAdmin(req) && !verPrevia;
+  const prop = u.proprietario_id ? db.prepare('SELECT * FROM usuarios WHERE id = ?').get(u.proprietario_id) : null;
+  const itens = db.prepare('SELECT * FROM itens WHERE reembolso_id = ? ORDER BY ordem, id').all(rb.id);
+  const anexosItens = itens.length ? db.prepare(`SELECT * FROM anexos WHERE item_id IN (${itens.map(() => '?').join(',')}) ORDER BY id`).all(...itens.map(i => i.id)) : [];
+  const comprovantes = db.prepare('SELECT * FROM anexos WHERE reembolso_id = ? ORDER BY id DESC').all(rb.id);
+  const cod = codigoReembolso(u, rb);
+  const aberto = ['Aguardando pagamento', 'Pagamento informado'].includes(rb.status);
+
+  const linhas = itens.map(i => {
+    const arqs = anexosItens.filter(a => a.item_id === i.id);
+    return `<tr><td><a href="/itens/${i.id}">${esc(i.nome)}</a>${i.voltagem ? ` <span class="mini">${esc(i.voltagem)}</span>` : ''}<div class="mini">${esc(i.loja || '')}${i.numero_pedido ? ' · pedido ' + esc(i.numero_pedido) : ''}</div></td>
+      <td>${data(i.comprado_em)}</td><td>${esc(i.forma_pagamento || '—')}${i.parcelas_cartao ? ` ${i.parcelas_cartao}x` : ''}</td>
+      <td class="num">${moeda(i.valor_estimado)}</td><td class="num">${moeda(i.valor_pago)} ${difEstimado(i)}</td>
+      <td>${arqs.length ? arqs.map(a => `<a href="/anexos/${a.id}" target="_blank" rel="noopener">${esc(a.tipo)}</a>`).join('<br>') : '<span class="mini">—</span>'}</td></tr>`;
+  }).join('');
+
+  const corpo = `
+  <p class="trilha nao-imprimir"><a class="botao claro pequeno voltar" href="/u/${u.id}#reembolsos">← Voltar à unidade ${esc(u.numero)}</a>${admin ? ` · <a href="/reembolsos/${rb.id}?visao=proprietario">Ver como o proprietário</a>` : ''}</p>
+  <section class="cartao demonstrativo">
+    <div class="demo-topo">
+      <img src="/public/logo-stay22-marrom.png" alt="Stay22" class="demo-logo">
+      <div class="demo-id"><span class="mini">Demonstrativo de reembolso</span><strong>Nº ${esc(cod)}</strong><span class="mini">emitido em ${data(rb.criado_em)}</span>${pillReembolso(rb)}</div>
+    </div>
+    <div class="demo-partes">
+      <div><span class="mini">Proprietário</span><strong>${esc(prop ? prop.nome : '—')}</strong><span>${esc(u.edificio || '')} · Unidade ${esc(u.numero)}</span></div>
+      <div><span class="mini">Prestadora</span><strong>STAY 22 LTDA</strong><span>CNPJ 62.746.553/0001-45</span></div>
+    </div>
+    <p class="mini">Compras da implantação feitas pela Stay22 em nome do proprietário, com notas fiscais e comprovantes, conforme a cláusula 5.2 do Contrato de Implantação.</p>
+    <div class="tabela-rolagem"><table class="tabela"><thead><tr><th>Item</th><th>Compra</th><th>Pagamento</th><th>Estimado</th><th>Pago</th><th>Comprovantes</th></tr></thead><tbody>${linhas}</tbody>
+    <tfoot><tr><td colspan="4"><strong>Total a reembolsar</strong></td><td class="num"><strong>${moeda(rb.total)}</strong></td><td></td></tr></tfoot></table></div>
+    <div class="demo-pix">
+      <div><span class="mini">Vencimento</span><strong>${data(rb.vencimento) || '—'}</strong></div>
+      <div><span class="mini">PIX · ${esc(PIX_TIPO)}</span><strong>${esc(PIX_CHAVE)}</strong><button type="button" class="copiar pequeno claro nao-imprimir" data-copiar="${esc(PIX_CHAVE.replace(/\D/g, ''))}">Copiar chave</button></div>
+      <div><span class="mini">Favorecido</span><strong>${esc(PIX_FAVORECIDO)}</strong></div>
+      <div><span class="mini">Valor</span><strong>${moeda(rb.total)}</strong><button type="button" class="copiar pequeno claro nao-imprimir" data-copiar="${esc(rb.total.toFixed(2).replace('.', ','))}">Copiar valor</button></div>
+    </div>
+    ${rb.pago_em ? `<p class="pago-em">Pagamento confirmado em ${data(rb.pago_em)}.</p>` : rb.informado_em ? `<p class="mini">Pagamento informado pelo proprietário em ${U.dataHora(rb.informado_em)}.</p>` : ''}
+    ${rb.obs ? `<p class="mini">${esc(rb.obs)}</p>` : ''}
+    <p class="nao-imprimir"><button type="button" class="claro" data-imprimir>Imprimir / salvar em PDF</button></p>
+  </section>
+
+  ${comprovantes.length ? `<section class="cartao"><h2>Comprovantes do reembolso</h2><ul class="anexos">${comprovantes.map(a => `<li><a href="/anexos/${a.id}" target="_blank" rel="noopener">${esc(a.tipo)}</a> <span class="mini">${esc(a.nome_original || '')} · ${U.dataHora(a.criado_em)}</span></li>`).join('')}</ul></section>` : ''}
+
+  ${!admin && !verPrevia && rb.status === 'Aguardando pagamento' ? `
+  <section class="cartao destaque nao-imprimir">
+    <h2>Já fez o PIX? Informe aqui</h2>
+    <form method="post" action="/reembolsos/${rb.id}/informar" enctype="multipart/form-data" class="form">
+      <label>Comprovante do PIX (PDF ou foto)<input type="file" name="arquivo" accept="application/pdf,image/*" required></label>
+      <button>Informar pagamento</button>
+    </form>
+  </section>` : ''}
+
+  ${admin ? `
+  <section class="cartao nao-imprimir">
+    <h2>Ações da equipe</h2>
+    ${aberto && prop ? `<form method="post" action="/reembolsos/${rb.id}/enviar" target="_blank" class="inline"><button class="whatsapp">${rb.enviado_em ? 'Reenviar' : 'Enviar'} pelo WhatsApp para ${esc(primeiroNome(prop.nome))}</button></form>
+    <p class="mini">${rb.enviado_em ? `Enviado em ${U.dataHora(rb.enviado_em)}. ` : ''}Abre o WhatsApp com a mensagem pronta: itens, total, vencimento, chave PIX e o link deste demonstrativo.</p>` : ''}
+    ${aberto ? `<form method="post" action="/reembolsos/${rb.id}/confirmar" enctype="multipart/form-data" class="form grade3">
+      <label>Pago em<input type="date" name="pago_em" value="${U.hoje()}" required></label>
+      <label class="largo">Comprovante (opcional)<input type="file" name="arquivo" accept="application/pdf,image/*"></label>
+      <button>Confirmar pagamento recebido</button>
+    </form>` : ''}
+    ${aberto ? `<form method="post" action="/reembolsos/${rb.id}/editar" class="form grade2">
+      <label>Vencimento<input type="date" name="vencimento" value="${esc(rb.vencimento || '')}"></label>
+      <label>Observação (aparece no demonstrativo)<input name="obs" value="${esc(rb.obs || '')}"></label>
+      <button class="claro">Salvar</button>
+    </form>
+    <details class="perigo"><summary>Cancelar demonstrativo</summary>
+      <form method="post" action="/reembolsos/${rb.id}/cancelar" class="inline"><label class="check"><input type="checkbox" name="confirmo" required> Os itens voltam para "compras ainda não cobradas"</label><button class="vermelho pequeno">Cancelar</button></form>
+    </details>` : ''}
+  </section>` : ''}`;
+  pagina(req, res, `Reembolso ${cod}`, verPrevia ? previa(corpo, `/reembolsos/${rb.id}`) : corpo);
+});
+
+app.post('/reembolsos/:id/enviar', exigirLogin, exigirAdmin, (req, res) => {
+  const x = reembolsoComAcesso(req, req.params.id);
+  if (!x) return erro(req, res, 404, 'Reembolso não encontrado.');
+  const { rb, u } = x;
+  const prop = u.proprietario_id ? db.prepare('SELECT * FROM usuarios WHERE id = ?').get(u.proprietario_id) : null;
+  if (!prop) return erro(req, res, 400, 'Vincule um proprietário à unidade.');
+  const itens = db.prepare('SELECT * FROM itens WHERE reembolso_id = ? ORDER BY ordem, id').all(rb.id);
+  db.prepare('UPDATE reembolsos SET enviado_em = ? WHERE id = ?').run(U.agora(), rb.id);
+  registrar(u.id, null, req.usuario.id, `Reembolso nº ${codigoReembolso(u, rb)} ${rb.enviado_em ? 'reenviado' : 'enviado'} ao proprietário`, moeda(rb.total));
+  res.redirect(`https://wa.me/${U.waNumero(prop.whatsapp)}?text=${encodeURIComponent(mensagemReembolso(req, u, rb, itens, prop))}`);
+});
+app.get('/reembolsos/:id/enviar', exigirLogin, (req, res) => res.redirect('/reembolsos/' + Number(req.params.id)));
+
+function anexarReembolso(req, u, rb, tipo) {
+  if (!req.file) return false;
+  db.prepare('INSERT INTO anexos (unidade_id, item_id, reembolso_id, tipo, arquivo, nome_original, mime, enviado_por, criado_em) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(u.id, null, rb.id, tipo, req.file.filename, String(req.file.originalname || '').slice(0, 120), req.file.mimetype, req.usuario.id, U.agora());
+  return true;
+}
+
+app.post('/reembolsos/:id/informar', exigirLogin, subir.single('arquivo'), (req, res) => {
+  const x = reembolsoComAcesso(req, req.params.id);
+  if (!x) { descartar(req); return erro(req, res, 404, 'Reembolso não encontrado.'); }
+  const { rb, u } = x;
+  if (rb.status !== 'Aguardando pagamento') { descartar(req); return res.redirect('/reembolsos/' + rb.id); }
+  if (!anexarReembolso(req, u, rb, 'Comprovante de reembolso')) return erro(req, res, 400, 'Anexe o comprovante do PIX (PDF ou imagem de até 15 MB).');
+  db.prepare("UPDATE reembolsos SET status = 'Pagamento informado', informado_em = ? WHERE id = ?").run(U.agora(), rb.id);
+  registrar(u.id, null, req.usuario.id, `Reembolso nº ${codigoReembolso(u, rb)}: pagamento informado pelo proprietário`, moeda(rb.total));
+  res.redirect('/reembolsos/' + rb.id + '?msg=informado');
+});
+
+app.post('/reembolsos/:id/confirmar', exigirLogin, exigirAdmin, subir.single('arquivo'), (req, res) => {
+  const x = reembolsoComAcesso(req, req.params.id);
+  if (!x) { descartar(req); return erro(req, res, 404, 'Reembolso não encontrado.'); }
+  const { rb, u } = x;
+  const dia = U.lerData(req.body.pago_em) || U.hoje();
+  anexarReembolso(req, u, rb, 'Comprovante de reembolso');
+  db.prepare("UPDATE reembolsos SET status = 'Pago', pago_em = ? WHERE id = ?").run(dia, rb.id);
+  registrar(u.id, null, req.usuario.id, `Reembolso nº ${codigoReembolso(u, rb)} pago`, `${moeda(rb.total)} em ${data(dia)}`);
+  res.redirect('/reembolsos/' + rb.id + '?msg=confirmado');
+});
+
+app.post('/reembolsos/:id/editar', exigirLogin, exigirAdmin, (req, res) => {
+  const x = reembolsoComAcesso(req, req.params.id);
+  if (!x) return erro(req, res, 404, 'Reembolso não encontrado.');
+  const { rb, u } = x;
+  const venc = U.lerData(req.body.vencimento);
+  const obs = String(req.body.obs || '').trim().slice(0, 500) || null;
+  db.prepare('UPDATE reembolsos SET vencimento = ?, obs = ? WHERE id = ?').run(venc, obs, rb.id);
+  if (venc !== rb.vencimento) registrar(u.id, null, req.usuario.id, `Reembolso nº ${codigoReembolso(u, rb)}: vencimento alterado`, `${data(rb.vencimento) || '—'} → ${data(venc) || '—'}`);
+  res.redirect('/reembolsos/' + rb.id + '?msg=salvo');
+});
+
+app.post('/reembolsos/:id/cancelar', exigirLogin, exigirAdmin, (req, res) => {
+  const x = reembolsoComAcesso(req, req.params.id);
+  if (!x) return erro(req, res, 404, 'Reembolso não encontrado.');
+  const { rb, u } = x;
+  if (!req.body.confirmo) return res.redirect('/reembolsos/' + rb.id);
+  db.prepare("UPDATE reembolsos SET status = 'Cancelado' WHERE id = ?").run(rb.id);
+  db.prepare('UPDATE itens SET reembolso_id = NULL WHERE reembolso_id = ?').run(rb.id);
+  registrar(u.id, null, req.usuario.id, `Reembolso nº ${codigoReembolso(u, rb)} cancelado`, moeda(rb.total));
+  res.redirect('/u/' + u.id + '?msg=salvo#reembolsos');
+});
+
 app.use((req, res) => erro(req, res, 404, 'Página não encontrada.'));
 
 const PORTA = process.env.PORT || 3000;

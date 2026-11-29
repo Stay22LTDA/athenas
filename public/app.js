@@ -19,3 +19,8 @@ document.addEventListener('click', function (e) {
     document.body.removeChild(t);
   }
 });
+
+// Botão "Imprimir / salvar em PDF" do demonstrativo.
+document.addEventListener('click', function (e) {
+  if (e.target.closest('[data-imprimir]')) window.print();
+});

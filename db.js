@@ -129,6 +129,24 @@ garantirColuna('itens', 'dica_compra', 'TEXT');
 garantirColuna('itens', 'voltagem', 'TEXT');
 garantirColuna('itens', 'valor_estimado', 'REAL');
 
+// Reembolsos: a Stay22 compra e o proprietário reembolsa (demonstrativo com itens, comprovantes e PIX).
+db.exec(`CREATE TABLE IF NOT EXISTS reembolsos (
+  id INTEGER PRIMARY KEY,
+  unidade_id INTEGER NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  numero INTEGER NOT NULL,
+  total REAL NOT NULL,
+  vencimento TEXT,
+  status TEXT NOT NULL DEFAULT 'Aguardando pagamento',
+  enviado_em TEXT,
+  informado_em TEXT,
+  pago_em TEXT,
+  obs TEXT,
+  criado_por INTEGER,
+  criado_em TEXT NOT NULL
+)`);
+garantirColuna('itens', 'reembolso_id', 'INTEGER');
+garantirColuna('anexos', 'reembolso_id', 'INTEGER');
+
 // Segredo das sessões: gerado uma vez e guardado no próprio banco.
 function segredo() {
   const r = db.prepare("SELECT valor FROM config WHERE chave='segredo'").get();
@@ -214,7 +232,7 @@ const MOTIVOS_SUSPENSAO = [
   'f) Caso fortuito ou força maior',
 ];
 const FORMAS_PAGAMENTO = ['PIX', 'Cartão à vista', 'Cartão parcelado', 'Boleto', 'Transferência', 'Outro'];
-const TIPOS_ANEXO = ['Nota fiscal', 'Comprovante de pagamento', 'Foto', 'Orçamento', 'Outro'];
+const TIPOS_ANEXO = ['Nota fiscal', 'Comprovante de pagamento', 'Comprovante de reembolso', 'Foto', 'Orçamento', 'Outro'];
 
 module.exports = {
   db, DATA_DIR, segredo, ITENS_PADRAO, ETAPAS_PADRAO,

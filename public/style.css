@@ -262,3 +262,23 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.55;cur
 .dif.acima{color:#A86B00}
 .dif.alta{color:#B3261E}
 .kpis .mini{display:block;margin-top:4px}
+
+/* Demonstrativo de reembolso */
+.demonstrativo .demo-topo{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:1px solid var(--line);padding-bottom:14px;margin-bottom:14px}
+.demo-logo{height:42px}
+.demo-id{display:flex;flex-direction:column;align-items:flex-end;gap:3px;text-align:right}
+.demo-id strong{font-size:22px}
+.demo-partes{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:10px}
+.demo-partes div,.demo-pix div{display:flex;flex-direction:column;gap:2px}
+.demo-pix{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:14px;margin:16px 0}
+.demo-pix button{align-self:flex-start;margin-top:6px}
+.tabela tfoot td{border-top:2px solid var(--ink)}
+.pago-em{color:#1F7A4A;font-weight:600}
+form.lote .check{display:block;margin:6px 0}
+@media (max-width:760px){.demo-partes,.demo-pix{grid-template-columns:1fr}}
+@media print{
+  .topo,.rodape,.nao-imprimir,.aviso,.previa,form,details{display:none!important}
+  body,main{background:#fff!important}
+  .cartao{border:0!important;box-shadow:none!important;padding:0!important}
+  .demo-pix{background:#fff!important}
+}
